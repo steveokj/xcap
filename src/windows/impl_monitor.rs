@@ -25,7 +25,7 @@ use crate::{
 };
 
 use super::{
-    capture::capture_monitor,
+    capture::{capture_monitor, capture_monitor_with_cursor, is_cursor_on_monitor},
     impl_video_recorder::ImplVideoRecorder,
     utils::{get_monitor_config, get_process_is_dpi_awareness, load_library},
 };
@@ -277,6 +277,24 @@ impl ImplMonitor {
         let height = self.height()?;
 
         capture_monitor(x, y, width as i32, height as i32)
+    }
+
+    pub fn capture_image_with_cursor(&self) -> XCapResult<RgbaImage> {
+        let x = self.x()?;
+        let y = self.y()?;
+        let width = self.width()?;
+        let height = self.height()?;
+
+        capture_monitor_with_cursor(x, y, width as i32, height as i32)
+    }
+
+    pub fn contains_cursor(&self) -> XCapResult<bool> {
+        let x = self.x()?;
+        let y = self.y()?;
+        let width = self.width()?;
+        let height = self.height()?;
+
+        is_cursor_on_monitor(x, y, width, height)
     }
 
     pub fn capture_region(&self, x: u32, y: u32, width: u32, height: u32) -> XCapResult<RgbaImage> {

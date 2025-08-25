@@ -88,6 +88,27 @@ impl Monitor {
         self.impl_monitor.capture_image()
     }
 
+    /// Capture image of the monitor with cursor visible (Windows only)
+    pub fn capture_image_with_cursor(&self) -> XCapResult<RgbaImage> {
+        self.impl_monitor.capture_image_with_cursor()
+    }
+
+    /// Check if the cursor is currently on this monitor (Windows only)
+    pub fn contains_cursor(&self) -> XCapResult<bool> {
+        self.impl_monitor.contains_cursor()
+    }
+
+    /// Get the monitor that currently contains the cursor (Windows only)
+    pub fn get_monitor_with_cursor() -> XCapResult<Option<Monitor>> {
+        let monitors = Self::all()?;
+        for monitor in monitors {
+            if monitor.contains_cursor()? {
+                return Ok(Some(monitor));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn capture_region(&self, x: u32, y: u32, width: u32, height: u32) -> XCapResult<RgbaImage> {
         self.impl_monitor.capture_region(x, y, width, height)
     }

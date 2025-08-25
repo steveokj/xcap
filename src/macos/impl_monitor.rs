@@ -202,6 +202,18 @@ impl ImplMonitor {
         capture(cg_rect, CGWindowListOption::OptionAll, 0)
     }
 
+    pub fn capture_image_with_cursor(&self) -> XCapResult<RgbaImage> {
+        // Cursor capture not implemented for macOS yet
+        // Fall back to regular capture
+        self.capture_image()
+    }
+
+    pub fn contains_cursor(&self) -> XCapResult<bool> {
+        // Cursor detection not implemented for macOS yet
+        // Return false as default
+        Ok(false)
+    }
+
     pub fn capture_region(&self, x: u32, y: u32, width: u32, height: u32) -> XCapResult<RgbaImage> {
         // Validate region bounds
         let monitor_x = self.x()?;

@@ -3,7 +3,7 @@ use std::{ffi::c_void, mem};
 use image::{DynamicImage, RgbaImage};
 use scopeguard::guard;
 use windows::Win32::{
-    Foundation::{GetLastError, HWND},
+    Foundation::{GetLastError, HWND, POINT},
     Graphics::{
         Dwm::DwmIsCompositionEnabled,
         Gdi::{
@@ -14,7 +14,9 @@ use windows::Win32::{
         },
     },
     Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow},
-    UI::WindowsAndMessaging::GetDesktopWindow,
+    UI::WindowsAndMessaging::{
+        GetDesktopWindow, GetCursorInfo, GetCursorPos, DrawIcon, CURSORINFO, CURSOR_SHOWING,
+    },
 };
 
 use crate::error::{XCapError, XCapResult};
@@ -122,6 +124,109 @@ pub fn capture_monitor(x: i32, y: i32, width: i32, height: i32) -> XCapResult<Rg
     }
 }
 
+/// Capture monitor with cursor overlay
+pub fn capture_monitor_with_cursor(x: i32, y: i32, width: i32, height: i32) -> XCapResult<RgbaImage> {
+    // First capture the screen normally
+    let mut image = capture_monitor(x, y, width, height)?;
+    
+    // Get cursor information
+    let cursor_info = get_cursor_info()?;
+    
+    // If cursor is visible and within the capture area, draw it
+    if cursor_info.visible {
+        let cursor_pos = get_cursor_position()?;
+        
+        // Check if cursor is within the capture area
+        if cursor_pos.x >= x && cursor_pos.x < x + width &&
+           cursor_pos.y >= y && cursor_pos.y < y + height {
+            
+            // Calculate relative position within the capture
+            let rel_x = cursor_pos.x - x;
+            let rel_y = cursor_pos.y - y;
+            
+            // Draw cursor on the image (simplified - just mark the position)
+            // In a full implementation, you would draw the actual cursor icon
+            draw_cursor_on_image(&mut image, rel_x, rel_y)?;
+        }
+    }
+    
+    Ok(image)
+}
+
+/// Get current cursor information
+fn get_cursor_info() -> XCapResult<CursorInfoData> {
+    unsafe {
+        let mut cursor_info = CURSORINFO {
+            cbSize: mem::size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        
+        if GetCursorInfo(&mut cursor_info).as_bool() {
+            Ok(CursorInfoData {
+                visible: cursor_info.flags == CURSOR_SHOWING,
+                handle: cursor_info.hCursor,
+            })
+        } else {
+            Err(XCapError::new("Failed to get cursor info"))
+        }
+    }
+}
+
+/// Get current cursor position
+pub fn get_cursor_position() -> XCapResult<POINT> {
+    unsafe {
+        let mut point = POINT::default();
+        if GetCursorPos(&mut point).as_bool() {
+            Ok(point)
+        } else {
+            Err(XCapError::new("Failed to get cursor position"))
+        }
+    }
+}
+
+/// Check if cursor is within monitor bounds
+pub fn is_cursor_on_monitor(monitor_x: i32, monitor_y: i32, monitor_width: u32, monitor_height: u32) -> XCapResult<bool> {
+    let cursor_pos = get_cursor_position()?;
+    Ok(cursor_pos.x >= monitor_x && 
+       cursor_pos.x < monitor_x + monitor_width as i32 &&
+       cursor_pos.y >= monitor_y && 
+       cursor_pos.y < monitor_y + monitor_height as i32)
+}
+
+/// Simple cursor drawing (marks position with a red square)
+fn draw_cursor_on_image(image: &mut RgbaImage, x: i32, y: i32) -> XCapResult<()> {
+    let width = image.width() as i32;
+    let height = image.height() as i32;
+    
+    // Draw a small red square at cursor position
+    let cursor_size = 16;
+    let start_x = (x - cursor_size / 2).max(0);
+    let start_y = (y - cursor_size / 2).max(0);
+    let end_x = (x + cursor_size / 2).min(width);
+    let end_y = (y + cursor_size / 2).min(height);
+    
+    for cy in start_y..end_y {
+        for cx in start_x..end_x {
+            if cx >= 0 && cx < width && cy >= 0 && cy < height {
+                let pixel = image.get_pixel_mut(cx as u32, cy as u32);
+                // Set to red color (RGBA)
+                pixel[0] = 255; // Red
+                pixel[1] = 0;   // Green
+                pixel[2] = 0;   // Blue
+                pixel[3] = 255; // Alpha
+            }
+        }
+    }
+    
+    Ok(())
+}
+
+/// Cursor information data structure
+struct CursorInfoData {
+    visible: bool,
+    handle: windows::Win32::UI::WindowsAndMessaging::HCURSOR,
+}
+
 #[allow(unused)]
 pub fn capture_window(hwnd: HWND, scale_factor: f32) -> XCapResult<RgbaImage> {
     let window_info = get_window_info(hwnd)?;
@@ -215,6 +320,108 @@ pub fn capture_window(hwnd: HWND, scale_factor: f32) -> XCapResult<RgbaImage> {
             .crop(x as u32, y as u32, w as u32, h as u32)
             .to_rgba8())
     }
+}
+
+/// Capture monitor with cursor overlay
+pub fn capture_monitor_with_cursor(x: i32, y: i32, width: i32, height: i32) -> XCapResult<RgbaImage> {
+    // First capture the screen normally
+    let mut image = capture_monitor(x, y, width, height)?;
+    
+    // Get cursor information
+    let cursor_info = get_cursor_info()?;
+    
+    // If cursor is visible and within the capture area, draw it
+    if cursor_info.visible {
+        let cursor_pos = get_cursor_position()?;
+        
+        // Check if cursor is within the capture area
+        if cursor_pos.x >= x && cursor_pos.x < x + width &&
+           cursor_pos.y >= y && cursor_pos.y < y + height {
+            
+            // Calculate relative position within the capture
+            let rel_x = cursor_pos.x - x;
+            let rel_y = cursor_pos.y - y;
+            
+            // Draw cursor on the image (simplified - just mark the position)
+            draw_cursor_on_image(&mut image, rel_x, rel_y)?;
+        }
+    }
+    
+    Ok(image)
+}
+
+/// Get current cursor information
+fn get_cursor_info() -> XCapResult<CursorInfoData> {
+    unsafe {
+        let mut cursor_info = CURSORINFO {
+            cbSize: mem::size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        
+        if GetCursorInfo(&mut cursor_info).as_bool() {
+            Ok(CursorInfoData {
+                visible: cursor_info.flags == CURSOR_SHOWING,
+                handle: cursor_info.hCursor,
+            })
+        } else {
+            Err(XCapError::new("Failed to get cursor info"))
+        }
+    }
+}
+
+/// Get current cursor position
+pub fn get_cursor_position() -> XCapResult<POINT> {
+    unsafe {
+        let mut point = POINT::default();
+        if GetCursorPos(&mut point).as_bool() {
+            Ok(point)
+        } else {
+            Err(XCapError::new("Failed to get cursor position"))
+        }
+    }
+}
+
+/// Check if cursor is within monitor bounds
+pub fn is_cursor_on_monitor(monitor_x: i32, monitor_y: i32, monitor_width: u32, monitor_height: u32) -> XCapResult<bool> {
+    let cursor_pos = get_cursor_position()?;
+    Ok(cursor_pos.x >= monitor_x && 
+       cursor_pos.x < monitor_x + monitor_width as i32 &&
+       cursor_pos.y >= monitor_y && 
+       cursor_pos.y < monitor_y + monitor_height as i32)
+}
+
+/// Simple cursor drawing (marks position with a red square)
+fn draw_cursor_on_image(image: &mut RgbaImage, x: i32, y: i32) -> XCapResult<()> {
+    let width = image.width() as i32;
+    let height = image.height() as i32;
+    
+    // Draw a small red square at cursor position
+    let cursor_size = 16;
+    let start_x = (x - cursor_size / 2).max(0);
+    let start_y = (y - cursor_size / 2).max(0);
+    let end_x = (x + cursor_size / 2).min(width);
+    let end_y = (y + cursor_size / 2).min(height);
+    
+    for cy in start_y..end_y {
+        for cx in start_x..end_x {
+            if cx >= 0 && cx < width && cy >= 0 && cy < height {
+                let pixel = image.get_pixel_mut(cx as u32, cy as u32);
+                // Set to red color (RGBA)
+                pixel[0] = 255; // Red
+                pixel[1] = 0;   // Green
+                pixel[2] = 0;   // Blue
+                pixel[3] = 255; // Alpha
+            }
+        }
+    }
+    
+    Ok(())
+}
+
+/// Cursor information data structure
+struct CursorInfoData {
+    visible: bool,
+    handle: windows::Win32::UI::WindowsAndMessaging::HCURSOR,
 }
 
 #[cfg(test)]
