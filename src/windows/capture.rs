@@ -4,7 +4,7 @@
 use std::ffi::c_void;
 use std::mem;
 
-use image::{ImageBuffer, Rgba, RgbaImage};
+use image::{ImageBuffer, RgbaImage};
 use windows::{
     Win32::{
         Foundation::{HWND, POINT, RECT},
@@ -203,7 +203,7 @@ pub fn capture_monitor_with_cursor(x: i32, y: i32, width: i32, height: i32) -> X
             if cursor_x >= 0 && cursor_x < width && cursor_y >= 0 && cursor_y < height {
                 // Get hotspot so the icon is positioned correctly
                 let mut icon_info = ICONINFO::default();
-                if GetIconInfo(HICON(cursor_info.hCursor.0), &mut icon_info).as_bool() {
+                if GetIconInfo(HICON(cursor_info.hCursor.0), &mut icon_info).is_ok() {
                     let draw_x = cursor_x - icon_info.xHotspot as i32;
                     let draw_y = cursor_y - icon_info.yHotspot as i32;
 
