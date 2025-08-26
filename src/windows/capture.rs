@@ -14,7 +14,8 @@ use windows::{
             DIB_RGB_COLORS, SRCCOPY,
         },
         UI::WindowsAndMessaging::{
-            GetCursorInfo, GetCursorPos, CURSORINFO, CURSORINFO_FLAGS, HCURSOR,
+            GetCursorInfo, GetCursorPos, GetIconInfo, DrawIconEx, CURSORINFO, CURSORINFO_FLAGS,
+            HCURSOR, HICON, ICONINFO, DI_NORMAL,
         },
     },
 };
@@ -174,46 +175,107 @@ pub fn capture_monitor(x: i32, y: i32, width: i32, height: i32) -> XCapResult<Rg
 
 // ===== CURSOR CAPTURE FUNCTIONS =====
 
-/// Capture monitor with cursor overlay
+/// Capture monitor with real cursor overlay using DrawIconEx
 pub fn capture_monitor_with_cursor(x: i32, y: i32, width: i32, height: i32) -> XCapResult<RgbaImage> {
-    // First capture the monitor normally
-    let mut image = capture_monitor(x, y, width, height)?;
-    
-    // Get cursor information and position
-    let cursor_info = get_cursor_info()?;
-    let cursor_pos = get_cursor_position()?;
-    
-    // Check if cursor is visible and within monitor bounds
-    if cursor_info.flags.0 != 0 {
-        let cursor_x = cursor_pos.x - x;
-        let cursor_y = cursor_pos.y - y;
-        
-        if cursor_x >= 0 && cursor_x < width && cursor_y >= 0 && cursor_y < height {
-            draw_cursor_on_image(&mut image, cursor_x, cursor_y)?;
-        }
-    }
-    
-    Ok(image)
-}
-
-/// Get cursor information
-fn get_cursor_info() -> XCapResult<CursorInfoData> {
     unsafe {
+        // Prepare DCs and bitmap like in capture_monitor
+        let hdc_screen = windows::Win32::Graphics::Gdi::GetDC(None);
+        let hdc_mem = CreateCompatibleDC(Some(hdc_screen));
+        let hbm_screen = CreateCompatibleBitmap(hdc_screen, width, height);
+        let hbm_old = SelectObject(hdc_mem, hbm_screen.into());
+
+        // Copy screen region to memory DC
+        BitBlt(hdc_mem, 0, 0, width, height, Some(hdc_screen), x, y, SRCCOPY)
+            .ok().ok_or_else(|| XCapError::new("BitBlt failed"))?;
+
+        // Get cursor info and draw it if visible and within bounds
         let mut cursor_info = CURSORINFO {
             cbSize: mem::size_of::<CURSORINFO>() as u32,
             flags: CURSORINFO_FLAGS(0),
             hCursor: HCURSOR(std::ptr::null_mut()),
             ptScreenPos: POINT { x: 0, y: 0 },
         };
-        
-        if GetCursorInfo(&mut cursor_info).is_ok() {
-            Ok(CursorInfoData {
-                flags: cursor_info.flags,
-                _pos: cursor_info.ptScreenPos,
-            })
-        } else {
-            Err(crate::XCapError::new("Failed to get cursor info"))
+
+        if GetCursorInfo(&mut cursor_info).is_ok() && cursor_info.flags.0 != 0 {
+            let cursor_x = cursor_info.ptScreenPos.x - x;
+            let cursor_y = cursor_info.ptScreenPos.y - y;
+
+            if cursor_x >= 0 && cursor_x < width && cursor_y >= 0 && cursor_y < height {
+                // Get hotspot so the icon is positioned correctly
+                let mut icon_info = ICONINFO::default();
+                if GetIconInfo(HICON(cursor_info.hCursor.0), &mut icon_info).as_bool() {
+                    let draw_x = cursor_x - icon_info.xHotspot as i32;
+                    let draw_y = cursor_y - icon_info.yHotspot as i32;
+
+                    // Draw the cursor icon onto the memory DC
+                    let _ = DrawIconEx(
+                        hdc_mem,
+                        draw_x,
+                        draw_y,
+                        HICON(cursor_info.hCursor.0),
+                        0,
+                        0,
+                        0,
+                        None,
+                        DI_NORMAL,
+                    );
+
+                    // Clean up icon bitmaps
+                    let _ = DeleteObject(icon_info.hbmMask.into()).ok();
+                    let _ = DeleteObject(icon_info.hbmColor.into()).ok();
+                }
+            }
         }
+
+        // Read pixels to buffer
+        let mut bitmap = BITMAP::default();
+        GetObjectW(hbm_screen.into(), mem::size_of::<BITMAP>() as i32, Some(&mut bitmap as *mut _ as *mut c_void));
+
+        let mut bitmap_info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: bitmap.bmWidth,
+                biHeight: -bitmap.bmHeight,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                biSizeImage: 0,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            },
+            bmiColors: [windows::Win32::Graphics::Gdi::RGBQUAD::default(); 1],
+        };
+
+        let buffer_size = (width * height * 4) as usize;
+        let mut buffer: Vec<u8> = vec![0; buffer_size];
+
+        GetDIBits(
+            hdc_screen,
+            hbm_screen,
+            0,
+            height as u32,
+            Some(buffer.as_mut_ptr() as *mut c_void),
+            &mut bitmap_info,
+            DIB_RGB_COLORS,
+        );
+
+        SelectObject(hdc_mem, hbm_old);
+        let _ = DeleteObject(hbm_screen.into()).ok();
+        let _ = DeleteDC(hdc_mem).ok();
+        windows::Win32::Graphics::Gdi::ReleaseDC(None, hdc_screen);
+
+        // Convert BGRA -> RGBA
+        let mut rgba_buffer = Vec::with_capacity(buffer_size);
+        for chunk in buffer.chunks_exact(4) {
+            rgba_buffer.push(chunk[2]);
+            rgba_buffer.push(chunk[1]);
+            rgba_buffer.push(chunk[0]);
+            rgba_buffer.push(chunk[3]);
+        }
+
+        Ok(ImageBuffer::from_raw(width as u32, height as u32, rgba_buffer).unwrap())
     }
 }
 
@@ -237,32 +299,4 @@ pub fn is_cursor_on_monitor(monitor_x: i32, monitor_y: i32, monitor_width: u32, 
         && cursor_pos.y >= monitor_y 
         && cursor_pos.y < monitor_y + monitor_height as i32;
     Ok(in_bounds)
-}
-
-/// Draw a simple cursor indicator on the image
-fn draw_cursor_on_image(image: &mut RgbaImage, x: i32, y: i32) -> XCapResult<()> {
-    // Draw a simple red square cursor (5x5 pixels)
-    let cursor_size = 5;
-    let red_pixel = Rgba([255, 0, 0, 255]); // Red RGBA
-    
-    let start_x = (x - cursor_size / 2).max(0) as u32;
-    let start_y = (y - cursor_size / 2).max(0) as u32;
-    let end_x = (x + cursor_size / 2).min(image.width() as i32) as u32;
-    let end_y = (y + cursor_size / 2).min(image.height() as i32) as u32;
-    
-    for px in start_x..end_x {
-        for py in start_y..end_y {
-            if px < image.width() && py < image.height() {
-                image.put_pixel(px, py, red_pixel);
-            }
-        }
-    }
-    
-    Ok(())
-}
-
-/// Internal cursor info structure
-struct CursorInfoData {
-    flags: CURSORINFO_FLAGS,
-    _pos: POINT, // Prefixed with _ to suppress unused field warning
 }
