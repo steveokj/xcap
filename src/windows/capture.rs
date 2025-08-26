@@ -6,26 +6,22 @@ use std::mem;
 
 use image::{ImageBuffer, Rgba, RgbaImage};
 use windows::{
-    core::PCWSTR,
     Win32::{
-        Foundation::{HWND, LPARAM, POINT, RECT},
+        Foundation::{HWND, POINT, RECT},
         Graphics::Gdi::{
             BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
             GetDIBits, GetObjectW, SelectObject, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-            DIB_RGB_COLORS, HDC, HGDIOBJ, SRCCOPY, HBITMAP,
+            DIB_RGB_COLORS, SRCCOPY,
         },
-        System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
         UI::WindowsAndMessaging::{
-            EnumWindows, GetAncestor, GetCursorInfo, GetCursorPos, GetWindowLongW, GetWindowRect,
-            GetWindowTextW, IsWindow, IsWindowVisible, CURSORINFO, GA_ROOT, GWL_EXSTYLE,
-            GWL_STYLE, WS_DISABLED, WS_EX_TOOLWINDOW, WS_VISIBLE, CURSORINFO_FLAGS,
-            HCURSOR,
+            GetCursorInfo, GetCursorPos, CURSORINFO, CURSORINFO_FLAGS, HCURSOR,
         },
     },
 };
 
-use crate::{error::XCapResult, platform::utils::string_from_wide_ptr};
+use crate::{error::XCapResult, XCapError};
 
+/// Capture a window with optional crop area
 pub fn capture_window(hwnd: HWND, crop_area: Option<RECT>) -> XCapResult<RgbaImage> {
     unsafe {
         let hdc_screen = windows::Win32::Graphics::Gdi::GetDC(None);
@@ -33,7 +29,7 @@ pub fn capture_window(hwnd: HWND, crop_area: Option<RECT>) -> XCapResult<RgbaIma
         let hdc_mem = CreateCompatibleDC(Some(hdc_window));
 
         let mut rect = RECT::default();
-        GetWindowRect(hwnd, &mut rect)?;
+        windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rect)?;
 
         let (width, height) = if let Some(crop_area) = crop_area {
             (
@@ -45,7 +41,7 @@ pub fn capture_window(hwnd: HWND, crop_area: Option<RECT>) -> XCapResult<RgbaIma
         };
 
         let hbm_window = CreateCompatibleBitmap(hdc_window, width, height);
-        let hbm_old = SelectObject(hdc_mem, hbm_window);
+        let hbm_old = SelectObject(hdc_mem, hbm_window.into());
 
         if let Some(crop_area) = crop_area {
             BitBlt(
@@ -58,13 +54,14 @@ pub fn capture_window(hwnd: HWND, crop_area: Option<RECT>) -> XCapResult<RgbaIma
                 crop_area.left,
                 crop_area.top,
                 SRCCOPY,
-            ).ok()?;
+            ).ok().ok_or_else(|| XCapError::new("BitBlt failed"))?;
         } else {
-            BitBlt(hdc_mem, 0, 0, width, height, Some(hdc_window), 0, 0, SRCCOPY).ok()?;
+            BitBlt(hdc_mem, 0, 0, width, height, Some(hdc_window), 0, 0, SRCCOPY)
+                .ok().ok_or_else(|| XCapError::new("BitBlt failed"))?;
         }
 
         let mut bitmap = BITMAP::default();
-        GetObjectW(hbm_window, mem::size_of::<BITMAP>() as i32, Some(&mut bitmap as *mut _ as *mut c_void));
+        GetObjectW(hbm_window.into(), mem::size_of::<BITMAP>() as i32, Some(&mut bitmap as *mut _ as *mut c_void));
 
         let mut bitmap_info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -97,8 +94,8 @@ pub fn capture_window(hwnd: HWND, crop_area: Option<RECT>) -> XCapResult<RgbaIma
         );
 
         SelectObject(hdc_mem, hbm_old);
-        DeleteObject(hbm_window).ok();
-        DeleteDC(hdc_mem).ok();
+        let _ = DeleteObject(hbm_window.into()).ok();
+        let _ = DeleteDC(hdc_mem).ok();
         windows::Win32::Graphics::Gdi::ReleaseDC(Some(hwnd), hdc_window);
         windows::Win32::Graphics::Gdi::ReleaseDC(None, hdc_screen);
 
@@ -114,17 +111,19 @@ pub fn capture_window(hwnd: HWND, crop_area: Option<RECT>) -> XCapResult<RgbaIma
     }
 }
 
+/// Capture a monitor region
 pub fn capture_monitor(x: i32, y: i32, width: i32, height: i32) -> XCapResult<RgbaImage> {
     unsafe {
         let hdc_screen = windows::Win32::Graphics::Gdi::GetDC(None);
         let hdc_mem = CreateCompatibleDC(Some(hdc_screen));
         let hbm_screen = CreateCompatibleBitmap(hdc_screen, width, height);
-        let hbm_old = SelectObject(hdc_mem, hbm_screen);
+        let hbm_old = SelectObject(hdc_mem, hbm_screen.into());
 
-        BitBlt(hdc_mem, 0, 0, width, height, Some(hdc_screen), x, y, SRCCOPY).ok()?;
+        BitBlt(hdc_mem, 0, 0, width, height, Some(hdc_screen), x, y, SRCCOPY)
+            .ok().ok_or_else(|| XCapError::new("BitBlt failed"))?;
 
         let mut bitmap = BITMAP::default();
-        GetObjectW(hbm_screen, mem::size_of::<BITMAP>() as i32, Some(&mut bitmap as *mut _ as *mut c_void));
+        GetObjectW(hbm_screen.into(), mem::size_of::<BITMAP>() as i32, Some(&mut bitmap as *mut _ as *mut c_void));
 
         let mut bitmap_info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -157,8 +156,8 @@ pub fn capture_monitor(x: i32, y: i32, width: i32, height: i32) -> XCapResult<Rg
         );
 
         SelectObject(hdc_mem, hbm_old);
-        DeleteObject(hbm_screen).ok();
-        DeleteDC(hdc_mem).ok();
+        let _ = DeleteObject(hbm_screen.into()).ok();
+        let _ = DeleteDC(hdc_mem).ok();
         windows::Win32::Graphics::Gdi::ReleaseDC(None, hdc_screen);
 
         let mut rgba_buffer = Vec::with_capacity(buffer_size);
@@ -173,8 +172,9 @@ pub fn capture_monitor(x: i32, y: i32, width: i32, height: i32) -> XCapResult<Rg
     }
 }
 
-// ===== CURSOR CAPTURE FUNCTIONS (SINGLE DEFINITION) =====
+// ===== CURSOR CAPTURE FUNCTIONS =====
 
+/// Capture monitor with cursor overlay
 pub fn capture_monitor_with_cursor(x: i32, y: i32, width: i32, height: i32) -> XCapResult<RgbaImage> {
     // First capture the monitor normally
     let mut image = capture_monitor(x, y, width, height)?;
@@ -196,6 +196,7 @@ pub fn capture_monitor_with_cursor(x: i32, y: i32, width: i32, height: i32) -> X
     Ok(image)
 }
 
+/// Get cursor information
 fn get_cursor_info() -> XCapResult<CursorInfoData> {
     unsafe {
         let mut cursor_info = CURSORINFO {
@@ -208,7 +209,7 @@ fn get_cursor_info() -> XCapResult<CursorInfoData> {
         if GetCursorInfo(&mut cursor_info).is_ok() {
             Ok(CursorInfoData {
                 flags: cursor_info.flags,
-                pos: cursor_info.ptScreenPos,
+                _pos: cursor_info.ptScreenPos,
             })
         } else {
             Err(crate::XCapError::new("Failed to get cursor info"))
@@ -216,6 +217,7 @@ fn get_cursor_info() -> XCapResult<CursorInfoData> {
     }
 }
 
+/// Get current cursor position
 pub fn get_cursor_position() -> XCapResult<POINT> {
     unsafe {
         let mut point = POINT { x: 0, y: 0 };
@@ -227,6 +229,7 @@ pub fn get_cursor_position() -> XCapResult<POINT> {
     }
 }
 
+/// Check if cursor is within monitor bounds
 pub fn is_cursor_on_monitor(monitor_x: i32, monitor_y: i32, monitor_width: u32, monitor_height: u32) -> XCapResult<bool> {
     let cursor_pos = get_cursor_position()?;
     let in_bounds = cursor_pos.x >= monitor_x 
@@ -236,6 +239,7 @@ pub fn is_cursor_on_monitor(monitor_x: i32, monitor_y: i32, monitor_width: u32, 
     Ok(in_bounds)
 }
 
+/// Draw a simple cursor indicator on the image
 fn draw_cursor_on_image(image: &mut RgbaImage, x: i32, y: i32) -> XCapResult<()> {
     // Draw a simple red square cursor (5x5 pixels)
     let cursor_size = 5;
@@ -257,91 +261,8 @@ fn draw_cursor_on_image(image: &mut RgbaImage, x: i32, y: i32) -> XCapResult<()>
     Ok(())
 }
 
+/// Internal cursor info structure
 struct CursorInfoData {
     flags: CURSORINFO_FLAGS,
-    pos: POINT,
-}
-
-// ===== END CURSOR FUNCTIONS =====
-
-#[derive(Clone)]
-pub struct ImplWindow {
-    pub hwnd: HWND,
-    pub title: String,
-    pub x: i32,
-    pub y: i32,
-    pub width: u32,
-    pub height: u32,
-    pub is_minimized: bool,
-}
-
-impl ImplWindow {
-    pub fn capture(&self, scale_factor: f32) -> XCapResult<RgbaImage> {
-        capture_window(self.hwnd, None)
-    }
-
-    pub fn all() -> XCapResult<Vec<ImplWindow>> {
-        let mut windows = Vec::new();
-
-        unsafe {
-            EnumWindows(
-                Some(enum_windows_proc),
-                LPARAM(&mut windows as *mut Vec<ImplWindow> as isize),
-            )?;
-        }
-
-        Ok(windows)
-    }
-}
-
-unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> windows::Win32::Foundation::BOOL {
-    let windows = &mut *(lparam.0 as *mut Vec<ImplWindow>);
-
-    if !IsWindow(Some(hwnd)).as_bool() || !IsWindowVisible(hwnd).as_bool() {
-        return windows::Win32::Foundation::BOOL(1);
-    }
-
-    let style = GetWindowLongW(hwnd, GWL_STYLE);
-    if style & WS_DISABLED.0 as i32 != 0 {
-        return windows::Win32::Foundation::BOOL(1);
-    }
-
-    let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
-    if ex_style & WS_EX_TOOLWINDOW.0 as i32 != 0 {
-        return windows::Win32::Foundation::BOOL(1);
-    }
-
-    if GetAncestor(hwnd, GA_ROOT) != hwnd {
-        return windows::Win32::Foundation::BOOL(1);
-    }
-
-    let mut rect = RECT::default();
-    if GetWindowRect(hwnd, &mut rect).is_err() {
-        return windows::Win32::Foundation::BOOL(1);
-    }
-
-    let width = rect.right - rect.left;
-    let height = rect.bottom - rect.top;
-
-    if width <= 0 || height <= 0 {
-        return windows::Win32::Foundation::BOOL(1);
-    }
-
-    let mut window_text: [u16; 512] = [0; 512];
-    let len = GetWindowTextW(hwnd, &mut window_text);
-    let title = string_from_wide_ptr(window_text.as_ptr(), len as usize);
-
-    let window = ImplWindow {
-        hwnd,
-        title,
-        x: rect.left,
-        y: rect.top,
-        width: width as u32,
-        height: height as u32,
-        is_minimized: false,
-    };
-
-    windows.push(window);
-
-    windows::Win32::Foundation::BOOL(1)
+    _pos: POINT, // Prefixed with _ to suppress unused field warning
 }
